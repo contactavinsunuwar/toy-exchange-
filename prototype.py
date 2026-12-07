@@ -104,7 +104,7 @@ def grant_from_fund(db,hid,amount):
     return amount
 
 def total_points(db):
-    a=db.execute("SELECT SUM(points) s FROM household").fetchone()["s"]
+    a=db.execute("SELECT COALESCE(SUM(points),0) s FROM household").fetchone()["s"]
     f=db.execute("SELECT COALESCE(SUM(amount),0) s FROM fund_ledger").fetchone()["s"]
     return a+f
 
