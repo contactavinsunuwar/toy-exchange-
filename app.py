@@ -8,6 +8,7 @@ import grader, auth
 
 DB_PATH = os.getenv("DB_PATH", "exchange.db")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "0") == "1"   # set to 1 behind HTTPS
+DEMO_MODE = os.getenv("TOY_EXCHANGE_DEMO") == "1"
 VISION_MODEL = os.getenv("VISION_MODEL")
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", os.path.join(px.HERE, "uploads"))
 os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -29,6 +30,36 @@ def bootstrap_admin():
         db.execute("INSERT INTO account(email,pw_hash,role) VALUES(?,?,'admin')", (email.lower(), auth.hash_password(pw)))
         db.commit()
 bootstrap_admin()
+
+DEMO_HOUSEHOLDS = (
+    ("Maple Lane", (("LEGO Classic brick box", "good", 14), ("Wooden train set", "good", 12))),
+    ("Cedar Corner", (("Magnetic building tiles", "like_new", 18), ("Play-Doh tools and molds", "good", 6))),
+    ("Pine Grove", (("Hot Wheels track and cars", "good", 12), ("Foam football", "fair", 4))),
+    ("Willow Bend", (("Barbie doll and outfits", "good", 10), ("Toy tea set", "like_new", 8))),
+    ("Birch Park", (("Dinosaur figure set", "good", 8), ("Animal matching game", "good", 6))),
+    ("Juniper Hill", (("LEGO DUPLO farm blocks", "good", 14), ("Wooden stacking rings", "good", 5))),
+    ("Oak Hollow", (("UNO card game", "like_new", 5), ("Connect 4 game", "good", 8))),
+    ("Aspen Trail", (("Jigsaw puzzle, 100 pieces", "good", 6), ("Stuffed teddy bear", "like_new", 7))),
+    ("Riverstone", (("Play kitchen food set", "good", 10), ("Wooden shape sorter", "good", 8))),
+    ("Meadow Court", (("Toy dump truck", "good", 11), ("Pretend doctor kit", "good", 9))),
+)
+
+def seed_demo(d):
+    with d:
+        d.execute("CREATE TABLE IF NOT EXISTS demo_household (household_id INTEGER PRIMARY KEY REFERENCES household(id), label TEXT NOT NULL UNIQUE)")
+        if d.execute("SELECT 1 FROM demo_household LIMIT 1").fetchone():
+            return
+        for name, toys in DEMO_HOUSEHOLDS:
+            label = f"{name} household"
+            hid = px.add_household(d, label)
+            d.execute("INSERT INTO demo_household VALUES (?,?)", (hid, label))
+            d.executemany("""INSERT INTO toy
+                (owner_id,title,base_value,tier,price,status,listed_at) VALUES (?,?,?,?,?,'listed',?)""",
+                [(hid, title, round(price / px.TIER_MULT[tier]), tier, price, px.now())
+                 for title, tier, price in toys])
+
+if DEMO_MODE:
+    seed_demo(db)
 
 app = FastAPI(title="Toy Exchange API")
 
@@ -141,6 +172,22 @@ def register(body: RegisterIn, response: Response):
     set_session(response, acct_id, "member", hid)
     return {"household_id": hid, "points": px.WELCOME}
 
+@app.post("/demo/start", status_code=201, include_in_schema=False)
+def start_demo(request: Request, response: Response):
+    if not DEMO_MODE:
+        raise HTTPException(404, "demo mode is off")
+    token = request.cookies.get("session")
+    if token and auth.read_token(token):
+        raise HTTPException(409, "already signed in")
+    key = f"demo|{request.client.host if request.client else ''}"
+    if limiter.blocked(key):
+        raise HTTPException(429, "too many demo sessions; try again in 15 minutes")
+    visitor = uuid.uuid4().hex
+    acct_id, hid = run(create_account, "Demo buyer", f"{visitor}@demo.invalid", uuid.uuid4().hex)
+    limiter.fail(key)
+    set_session(response, acct_id, "member", hid)
+    return {"points": px.WELCOME}
+
 @app.post("/auth/login")
 def login(body: LoginIn, request: Request, response: Response):
     key = f"{body.email.lower()}|{request.client.host if request.client else ''}"
@@ -205,7 +252,10 @@ def browse(q: Optional[str] = None, max_price: Optional[int] = None, tier: Optio
         "price_high": "t.price DESC, t.listed_at DESC", "title": "t.title COLLATE NOCASE ASC"
     }.get(sort)
     if not order: raise HTTPException(400, "invalid sort")
-    sql, args = """SELECT t.id,t.title,t.tier,t.price,t.owner_id,t.listed_at,
+    demo_label = ("(SELECT label FROM demo_household WHERE household_id=t.owner_id)"
+                  if DEMO_MODE else "NULL")
+    sql, args = f"""SELECT t.id,t.title,t.tier,t.price,t.owner_id,t.listed_at,
+        {demo_label} AS demo_seller,
         (SELECT '/toy-photos/' || p.id FROM toy_photo p WHERE p.toy_id=t.id ORDER BY p.id LIMIT 1) AS cover_url
         FROM toy t WHERE t.status='listed'""", []
     if q and q.strip(): sql += " AND LOWER(t.title) LIKE ?"; args.append(f"%{q.strip().lower()}%")
@@ -220,6 +270,9 @@ def toy_detail(toy_id: int):
     r = rows("""SELECT id,title,tier,price,owner_id,listed_at,completeness,damage,cleanliness,ai_confidence
         FROM toy WHERE id=? AND status IN ('listed','needs_review')""", (toy_id,))
     if not r: raise HTTPException(404, "toy not found")
+    if DEMO_MODE:
+        seller = db.execute("SELECT label FROM demo_household WHERE household_id=?", (r[0]["owner_id"],)).fetchone()
+        r[0]["demo_seller"] = seller["label"] if seller else None
     r[0]["photos"] = rows("SELECT id, '/toy-photos/' || id AS url FROM toy_photo WHERE toy_id=? ORDER BY id", (toy_id,))
     return r[0]
 
@@ -268,7 +321,7 @@ def fund():
 def stats():
     return {"toys_listed": db.execute("SELECT COUNT(*) c FROM toy WHERE status='listed'").fetchone()["c"],
             "exchanges": db.execute("SELECT COUNT(*) c FROM exchange").fetchone()["c"],
-            "total_points": px.total_points(db)}
+            "total_points": px.total_points(db), "demo_mode": DEMO_MODE}
 
 # ---- admin ----
 @app.get("/review-queue")
