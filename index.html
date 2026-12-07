@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local Toy Exchange</title>
+<style>
+:root{--g:#2e7d32;--bg:#f5f7f2;--c:#fff;--m:#666;--danger:#c62828}
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;background:var(--bg);margin:0;color:#222}
+header{background:var(--g);color:#fff;padding:12px 20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+nav button{background:none;border:0;color:#fff;font-size:15px;padding:8px 12px;cursor:pointer;border-radius:6px}
+nav button.on{background:rgba(255,255,255,.25)}
+main{max-width:900px;margin:20px auto;padding:0 16px}.card{background:var(--c);border-radius:10px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px #0002}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,select,textarea,button.act{font:inherit;padding:8px;margin:4px 0;width:100%;border:1px solid #bbb;border-radius:6px}textarea{min-height:80px}
+button.act{background:var(--g);color:#fff;border:0;cursor:pointer;width:auto;padding:8px 16px}button.alt{background:#fff;color:var(--g);border:1px solid var(--g)}
+button.danger{background:var(--danger)}.tag{display:inline-block;padding:2px 8px;border-radius:12px;background:#e8f5e9;font-size:12px}.m{color:var(--m);font-size:13px}
+#msg{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:8px;color:#fff;display:none;z-index:3}.ok{background:var(--g)}.err{background:var(--danger)}
+.toy-img{width:100%;height:180px;object-fit:cover;border-radius:8px;margin-bottom:10px;background:#e8e8e8}.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}.gallery img{width:100%;height:140px;object-fit:cover;border-radius:8px}.toy-title{cursor:pointer}.filters{display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:8px;align-items:end}.filters label{font-size:12px;color:var(--m)}.filters input,.filters select{margin-top:3px}.auth-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:650px){.auth-grid,.filters{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><b>Local Toy Exchange</b><nav id="nav"></nav><span id="who" class="m" style="color:#fff"></span></header>
+<main id="main"></main><div id="msg"></div>
+<script>
+const $=s=>document.querySelector(s);
+let tab="browse", session=null;
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function toast(t,ok=true){const m=$("#msg");m.textContent=t;m.className=ok?"ok":"err";m.style.display="block";setTimeout(()=>m.style.display="none",3500)}
+async function api(path,opts={}){
+  const r=await fetch(path,{...opts,credentials:"same-origin"});let d=null;try{d=await r.json()}catch{}
+  if(!r.ok){const e=d&&d.detail?(typeof d.detail==="string"?d.detail:JSON.stringify(d.detail)):r.statusText;throw Object.assign(new Error(e),{status:r.status})}
+  return d
+}
+const post=(p,b)=>api(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
+async function refreshSession(){try{session=await api("/auth/me")}catch(e){if(e.status===401)session=null;else throw e}}
+function household(){return session&&session.household}
+function isAdmin(){return session&&session.role==="admin"}
+function tabs(){const out=[["browse","Browse"],["fund","Community fund"]];if(household())out.splice(1,0,["list","List a toy"],["me","My account"]);if(isAdmin())out.push(["admin","Volunteer"]);if(!session)out.push(["signin","Sign in"]);return out}
+function nav(){$("#nav").innerHTML=tabs().map(([k,l])=>`<button class="${k===tab?"on":""}" onclick="go('${k}')">${l}</button>`).join("")}
+async function go(t){tab=t;await render()}
+async function render(){
+  const el=$("#main");await refreshSession();
+  if(tab==="list"||tab==="me")if(!household())tab="signin";
+  if(tab==="admin"&&!isAdmin())tab=session?"browse":"signin";
+  nav();const h=household();$("#who").textContent=h?`${h.name} · ${h.points} pts`:isAdmin()?"Volunteer/admin":"";
+  try{el.innerHTML=await views[tab]();if(tab==="browse")await applyFilters()}catch(e){toast(e.message,false);el.innerHTML=`<div class="card"><b>Something went wrong.</b><p class="m">${esc(e.message)}</p></div>`}
+}
+function authView(){return `<div class="auth-grid">
+<div class="card"><h3>Create account</h3><input id="rn" placeholder="Family name" maxlength="80"><input id="re" type="email" placeholder="Email"><input id="rp" type="password" placeholder="Password (10+ characters)"><button class="act" onclick="register()">Create account</button></div>
+<div class="card"><h3>Sign in</h3><input id="le" type="email" placeholder="Email"><input id="lp" type="password" placeholder="Password"><button class="act" onclick="login()">Sign in</button></div></div>`}
+const views={
+async browse(){const s=await api("/stats");return `<div class="card m">${s.toys_listed} toys available · ${s.exchanges} exchanges so far</div><div class="card filters"><label>Search<input id="fq" placeholder="LEGO, train, doll..." onkeydown="if(event.key==='Enter')applyFilters()"></label><label>Condition<select id="ft"><option value="">Any</option><option value="like_new">Like new</option><option value="good">Good</option><option value="fair">Fair</option><option value="parts">Parts</option></select></label><label>Max points<input id="fp" type="number" min="1" placeholder="Any"></label><label>Sort<select id="fs"><option value="newest">Newest</option><option value="price_low">Price: low to high</option><option value="price_high">Price: high to low</option><option value="title">Name</option></select></label><button class="act" onclick="applyFilters()">Search</button></div><div id="browse-results"></div>`},
+async signin(){return authView()},
+async list(){return `<div class="card"><h3>List a toy</h3><input id="t" placeholder="Toy name" maxlength="120"><input id="v" type="number" min="1" placeholder="Estimated new value (points)"><textarea id="d" placeholder="Description"></textarea><textarea id="pieces" placeholder="Manufacturer piece list, if known"></textarea><label><input type="checkbox" id="el" style="width:auto"> Electronic toy</label><p class="m">Add 3-8 clear photos: front, back, pieces, and battery area when relevant.</p><input id="ph" type="file" accept="image/*" multiple><button class="act" onclick="uploadToy()">Grade and list</button><div id="res"></div></div>`},
+async me(){const h=household();const [ledger,exchanges]=await Promise.all([api("/me/ledger"),api("/me/exchanges")]);return `<div class="card"><h3>${esc(h.name)} <span class="m">ID ${h.id}</span></h3><p><b>${h.points}</b> points · rating ${h.rating_avg??"not enough ratings yet"} · ${h.exchange_count} exchanges</p><button class="act alt" onclick="logout()">Sign out</button></div>
+<div class="card"><h3>Exchanges</h3>${exchanges.map(x=>`<div class="card"><b>${esc(x.title)}</b><div class="m">Exchange ${x.id} · ${esc(x.role)} · ${x.price} pts · ${esc(x.created_at)}</div>${x.rated?`<span class="m">Rated</span>`:`<div class="row"><select id="s${x.id}" style="width:90px"><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option></select><select id="tag${x.id}" style="width:auto"><option value="as_described">As described</option><option value="missing_pieces">Missing pieces</option><option value="on_time">On time</option><option value="late">Late</option></select><button class="act" onclick="rateExchange(${x.id})">Rate</button></div>`}</div>`).join("")||"<p class='m'>No exchanges yet.</p>"}</div>
+<div class="card"><h3>Gift points</h3><input id="ga" type="number" min="1" placeholder="Amount"><input id="gt" type="number" placeholder="Household ID (blank = community fund)"><button class="act" onclick="gift()">Donate</button></div>
+<div class="card"><h3>Points history</h3>${ledger.map(e=>`<div class="m">${e.amount>0?"+":""}${e.amount} · ${esc(e.reason)}${e.exchange_id?" · exchange "+e.exchange_id:""}</div>`).join("")||"<p class='m'>No ledger entries.</p>"}</div>`},
+async fund(){const f=await api("/fund");return `<div class="card"><h3>Community fund</h3><p><b>${f.balance}</b> points available · ${f.households_helped} families helped</p><p class="m">Funded by donations. It can help families and cover dispute refunds.</p></div>`},
+async admin(){const q=await api("/review-queue");return `<div class="card"><h3>Review queue (${q.length})</h3>${q.map(t=>`<div class="card"><b>${esc(t.title)}</b> <span class="tag">${esc(t.tier||"ungraded")}</span><p class="m">Completeness ${t.completeness} · damage ${t.damage} · cleanliness ${t.cleanliness} · confidence ${t.ai_confidence}<br>Safety flags: ${esc(t.category||"none")}</p><button class="act" onclick="approve(${t.id})">Approve</button></div>`).join("")||"<p>Nothing waiting.</p>"}</div><div class="card"><h3>Grant points from fund</h3><input id="gh" type="number" placeholder="Household ID"><input id="gm" type="number" min="1" placeholder="Amount"><button class="act" onclick="grant()">Grant</button></div>`}
+};
+
+async function applyFilters(){try{const p=new URLSearchParams();const q=$("#fq")?.value.trim(),tier=$("#ft")?.value,max=$("#fp")?.value,sort=$("#fs")?.value||"newest";if(q)p.set("q",q);if(tier)p.set("tier",tier);if(max)p.set("max_price",max);p.set("sort",sort);const toys=await api("/toys?"+p);const h=household();const el=$("#browse-results");if(!el)return;el.innerHTML=`<div class="m" style="margin:0 0 10px">${toys.length} match${toys.length===1?"":"es"}</div><div class="grid">${toys.map(t=>`<div class="card">${t.cover_url?`<img class="toy-img" src="${esc(t.cover_url)}" alt="Photo of ${esc(t.title)}">`:``}<b class="toy-title" onclick="showToy(${t.id})">${esc(t.title)}</b><br><span class="tag">${esc(t.tier)}</span><p><b>${t.price} pts</b></p><button class="act alt" onclick="showToy(${t.id})">View details</button> ${h&&t.owner_id!==h.id?`<button class="act" onclick="claimToy(${t.id})">Claim</button><label class="m"><input type="checkbox" id="d${t.id}" style="width:auto"> giver donates points to fund</label>`:`<span class="m">${h?"Your toy":"Sign in to claim"}</span>`}</div>`).join("")||"<div class='card'><b>No matching toys.</b><p class='m'>Try removing a filter or raising the point limit.</p></div>"}</div>`}catch(e){toast(e.message,false)}}
+async function register(){try{const name=$("#rn").value.trim(),email=$("#re").value.trim(),password=$("#rp").value;await post("/auth/register",{name,email,password});tab="browse";toast("Account created. Welcome to the exchange!");await render()}catch(e){toast(e.message,false)}}
+async function login(){try{await post("/auth/login",{email:$("#le").value.trim(),password:$("#lp").value});tab="browse";toast("Signed in");await render()}catch(e){toast(e.message,false)}}
+async function logout(){try{await post("/auth/logout",{});session=null;tab="browse";toast("Signed out");await render()}catch(e){toast(e.message,false)}}
+async function showToy(id){try{const t=await api(`/toys/${id}`);const h=household();$("#main").innerHTML=`<button class="act alt" onclick="render()">Back to browse</button><div class="card"><h2>${esc(t.title)}</h2><div class="gallery">${(t.photos||[]).map(p=>`<img src="${esc(p.url)}" alt="Photo of ${esc(t.title)}">`).join("")}</div><p><span class="tag">${esc(t.tier)}</span> <b>${t.price} pts</b></p><p class="m">Completeness ${Math.round((t.completeness||0)*100)}% · cleanliness ${Math.round((t.cleanliness||0)*100)}% · condition confidence ${Math.round((t.ai_confidence||0)*100)}%</p>${h&&t.owner_id!==h.id?`<button class="act" onclick="claimToy(${t.id})">Claim this toy</button><label class="m"><input type="checkbox" id="d${t.id}" style="width:auto"> giver donates points to fund</label>`:`<span class="m">${h?"Your toy":"Sign in to claim"}</span>`}</div>`}catch(e){toast(e.message,false)}}
+async function claimToy(id){try{const d=$("#d"+id);const r=await post(`/toys/${id}/claim?donate_to_fund=${!!(d&&d.checked)}`,{weeks_listed:0});toast(`Claimed! Exchange ID ${r.exchange_id}.`);await render()}catch(e){toast(e.message,false)}}
+async function uploadToy(){try{const f=$("#ph").files;if(f.length<3)return toast("Add at least 3 photos",false);if(f.length>8)return toast("Maximum 8 photos",false);const title=$("#t").value.trim(),base=$("#v").value;if(!title||!base)return toast("Toy name and value are required",false);const fd=new FormData();fd.append("title",title);fd.append("base_value",base);fd.append("description",$("#d").value);fd.append("piece_list",$("#pieces").value);fd.append("is_electronic",$("#el").checked);[...f].forEach(x=>fd.append("photos",x));const r=await api("/toys",{method:"POST",body:fd});const msg={listed:"Listed!",needs_review:"Sent to a volunteer for review.",needs_photos:"More photos are needed.",reject:"This item cannot be exchanged for safety reasons."}[r.status]||r.status;$("#res").innerHTML=`<p><b>${esc(msg)}</b> ${r.tier?`Condition: <span class="tag">${esc(r.tier)}</span>`:""}</p>${(r.reasons||[]).map(x=>`<div class="m">${esc(x)}</div>`).join("")}`;await refreshSession();nav()}catch(e){toast(e.message,false)}}
+async function rateExchange(id){try{await post(`/exchanges/${id}/ratings`,{stars:+$("#s"+id).value,tags:$("#tag"+id).value});toast("Thanks for rating!");await render()}catch(e){toast(e.message,false)}}
+async function gift(){try{const t=$("#gt").value;await post("/donations",{amount:+$("#ga").value,to_id:t?+t:null});toast("Donation sent");await render()}catch(e){toast(e.message,false)}}
+async function approve(id){try{await post(`/toys/${id}/approve`,{});toast("Approved");await render()}catch(e){toast(e.message,false)}}
+async function grant(){try{const r=await post("/fund/grants",{household_id:+$("#gh").value,amount:+$("#gm").value});toast(`Granted ${r.granted} points`);await render()}catch(e){toast(e.message,false)}}
+render();
+</script>
+</body>
+</html>
